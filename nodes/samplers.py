@@ -1,23 +1,82 @@
+import gc
 import torch
 
-from comfy.cli_args import args
-from comfy_api.latest import io, ui
-from nodes import ConditioningZeroOut
-
 import comfy.utils
+import folder_paths
 import latent_preview
+from comfy.cli_args import args
+from comfy_api.latest import io
+from nodes import ConditioningZeroOut
 from comfy.samplers import SAMPLER_NAMES, sampler_object
 
 from comfy_extras.nodes_custom_sampler import (Noise_RandomNoise, Noise_EmptyNoise, 
                                                SamplerCustomAdvanced, Guider_Basic)
 
-from .samplers_utils.utils import (_h3_decode_all, _save_preview_webp, warning,
-                                   set_preview_method, scene_starts, tiling_settings,
-                                   check_guider, process_sigmas, check_sigmas,
-                                   video_vae_decode_latent, audio_vae_decode_latent)
+from .samplers_utils.utils import (warning, set_preview_method, scene_starts, 
+                                   tiling_settings, check_guider, process_sigmas, 
+                                   check_sigmas, video_vae_decode_latent, 
+                                   audio_vae_decode_latent)
 
-from .samplers_utils.vhs_patch import check_eligibility_to_patch, patch_vhs
 from .tile_sampler_modules import h3_tiles, preview
+from .samplers_utils.config import TAEHV_PREVIEW_CONFIG
+
+
+class CustomTaeHVPreviewMethod(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        tae_opt =[
+            io.DynamicCombo.Option(
+                "auto", [
+                ],
+            ),
+            io.DynamicCombo.Option(
+                "select_manually", [
+                    io.Combo.Input("tae_name", folder_paths.get_filename_list("vae_approx"))
+                ],
+            ),
+        ]
+
+        return io.Schema(
+            node_id="CustomTaeHVPreviewMethod",
+            display_name="Custom TaeHV Preview Method",
+            description="Preview settings for \"taehv\" preview_method in SamplerCustomAdvancedEfficient and H3TiledSamplerCustomAdvancedEfficient",
+            category="ComfyUI-GTNodes/samplers",
+            inputs=[
+                io.Model.Input("model"),
+                io.Latent.Input("latent"),
+                io.Int.Input("max_preview_res", default=1024, min=512, max=8196, step=32, display_name="Max Preview Resolution", tooltip="1024 is a good starting point for most models.\nH3-Image's taeh3_image decoder is, instead, built to support larger previews (the 3 exit-heads turn on respectively at:\n2048, 4096, 8192 pixels. Under 2048 the exit heads do not activate and the H3-Image tae's optimizations are not applied."),
+                io.Int.Input("fps", default=8, tooltip="Rate of animated previews"),
+                io.DynamicCombo.Input("tae_to_use", tooltip="Leave \"auto\" to let ComfyUI decide which tae to use based on the name of the currently loaded vae. If you get an error/adivide in console, select it manually instead",
+                    options=tae_opt,
+                ),
+                io.Combo.Input("source", ["madebyollin", "kijai"], default="kijai"),
+            ],
+            outputs=[io.Model.Output("model")],
+        )
+    
+    @classmethod
+    def execute(cls, model, latent, max_preview_res, fps, tae_to_use, source):
+        auto_taesd_name = model.model.latent_format.taesd_decoder_name
+        manual_tae_name = tae_to_use.get("tae_name", None)
+        tae_name = manual_tae_name if manual_tae_name is not None else auto_taesd_name
+
+        # With MiniMax-H3-Image and auto-selection, ComfyUI will choose taeh3 instead of taeh3_image, so we force the right tae
+        if manual_tae_name is None: # let the user use his chosen tae with auto-selection off
+            if model.model.__class__.__name__ == "MiniMaxH3Image" and tae_name != "taeh3_image.safetensors":
+                tae_name = "taeh3_image.safetensors"
+
+        TAEHV_PREVIEW_CONFIG["max_preview_res"] = max_preview_res
+        TAEHV_PREVIEW_CONFIG["rate"] = fps
+        TAEHV_PREVIEW_CONFIG["source"] = source
+        TAEHV_PREVIEW_CONFIG["tae_name"] = tae_name
+
+        latent_image = latent["samples"]
+        if latent_image.is_nested:
+            latent_image = latent_image.unbind()[0]
+        B, C, T, H, W = latent_image.shape
+        TAEHV_PREVIEW_CONFIG["length"] = T
+        TAEHV_PREVIEW_CONFIG["tae_channels"] = C
+        return io.NodeOutput(model)
 
 
 class SamplerCustomAdvancedEfficient(io.ComfyNode):
@@ -58,16 +117,11 @@ class SamplerCustomAdvancedEfficient(io.ComfyNode):
                 ),
                 io.Int.Input("start_at_step", default=0, min=0, max=10000),
                 io.Int.Input("end_at_step", default=10000, min=0, max=10000),
-                io.Combo.Input("preview_method", options=["auto", "latent2rgb", "taesd", "taeh3", "taeh3_image", "vae_decoded_only", "none"], default="latent2rgb", 
-                    tooltip=("\"taeh3\" requires \"taeh3.safetensors\" in models/vae_approx, "
-                    "from kijai, and sets \"max_preview_resolution\" at 1024.\n"
-                    "The animated preview requires https://github.com/kosinkadink/ComfyUI-VideoHelperSuite, "
-                    "then: Settings -> 🎥🅥🅗🅢 -> \"Display animated previews when sampling\" ON. "
-                    "You can also change video preview's fps here. For a single image VHS is not required.\n"
-                    "\"taeh3\" previews have been tested both with single image and video generation. Decode tests (on a rtx 3060 12gb):\n"
-                    "- 8 seconds, 448x704: the sampler stopped each step for 1.3 seconds;\n"
-                    "- 8 seconds, 576x832: the sampler stopped each step for 2.1 seconds.\n"
-                    "\"taeh3_image\" instead requires \"taeh3_image.safetensors\", always from kijai, in models/vae_approx, and \"max_preview_resolution\" is capped at 2048 px.")),
+                io.Combo.Input("preview_method", options=["auto", "latent2rgb", "taesd", "taehv", "vae_decoded_only", "none"], default="latent2rgb", 
+                    tooltip=("taehv requires \"Custom TaeHV Preview Method\" node, and supports HunyuanVideo, HunyuanVideo1.5, Wan2.1, Wan2.2, LTXV, MiniMax-H3 and MiniMax-H3-Image, and other models using those taes; requires a tiny vae in models/vae_approx.\n"
+                    "You can choose one from: https://github.com/madebyollin/taehv/tree/main/safetensors or from kijai, both authors are supported.\n"
+                    "\"MiniMax-H3\" requires \"taeh3.safetensors\";\n"
+                    "MiniMax-H3-Image requires \"taeh3_image.safetensors\"")),
                 io.Combo.Input("vae_decode", options=["true", "true (tiled)", "false"], default="true", tooltip="Automatically decodes the denoised image/video latent.\n-true: forces image/video decoding;\n-true (tiled): forces image/video decoding using tiles\n-false: disables video decoding."),
                 io.Combo.Input("audio_decode", options=["true", "true (tiled)", "false"], default="false", tooltip="Automatically decodes the denoised audio latent.\n-true: forces audio decoding;\n-true (tiled): forces audio decoding using tiles\n-false: disables audio decoding"),
             ],
@@ -85,34 +139,15 @@ class SamplerCustomAdvancedEfficient(io.ComfyNode):
                 io.Vae.Output(display_name="audio_vae"),
             ],
         )
-    
-    @classmethod
-    def define_preview(cls, has_images, preview_method, latent_to_use, images):
-        ui_obj = None
-        #if not has_images and preview_method == "taeh3":
-        if not has_images and preview_method in ["taeh3", "taeh3_image"]:
-            samples = latent_to_use["samples"]
-            if samples.is_nested:
-                samples = samples.tensors[0]
-            frames = _h3_decode_all(samples)
-            entry = _save_preview_webp(frames, fps=8)
-            ui_dict = {"images": [entry]}
-            if frames.shape[0] > 1:
-                ui_dict["animated"] = (True,)
-            ui_obj = ui_dict
-        elif has_images:
-            ui_obj = ui.PreviewImage(images, cls=cls)
-
-        return ui_obj
 
     @classmethod
-    def execute(cls, add_noise, noise_seed, sampler, use_cfg, sigmas, latent, start_at_step, end_at_step, preview_method, vae_decode, audio_decode, model=(None), cfg=None, positive=None, custom_guider=None, custom_sampler=None, vae=None, audio_vae=None):
+    def execute(cls, add_noise, noise_seed, sampler, use_cfg, sigmas, latent, start_at_step, end_at_step, preview_method, vae_decode, audio_decode, model=None, cfg=None, positive=None, custom_guider=None, custom_sampler=None, vae=None, audio_vae=None):
         # If vae is not connected, disable vae decoding
         if vae is None and vae_decode != "false":
-            raise ValueError(f"{warning('Sampler Custom Advanced Efficient Warning:')} No image/video vae input detected")
+            raise ValueError(f"{warning('[Sampler Custom Advanced Efficient] Warning:')} No image/video vae input detected")
         if audio_vae is None and audio_decode != "false":
-            raise ValueError(f"{warning('Sampler Custom Advanced Efficient Warning:')} No audio vae input detected")
-        
+            raise ValueError(f"{warning('[Sampler Custom Advanced Efficient] Warning:')} No audio vae input detected")
+
         noise = Noise_RandomNoise(noise_seed) if add_noise else Noise_EmptyNoise()
         original_sigmas, sigmas = process_sigmas(sigmas, end_at_step, start_at_step)
         negative = use_cfg.get("negative", None)
@@ -128,21 +163,20 @@ class SamplerCustomAdvancedEfficient(io.ComfyNode):
         sampler = sampler_object(sampler) if custom_sampler is None else custom_sampler
         # -----------------------------------------------------------------------
         
-        patched = False
         try:
             # Initialize output variables
             images = audio = previous_preview_method = None
             previous_preview_method = args.preview_method
-            # H3: 1024, H3-Image: checked and set later
-            args.max_taeh3_preview_res = 1024
             previous_previewer = latent_preview.get_previewer
-
             latent_image = latent["samples"]
             if latent_image.is_nested:
                 latent_image = latent_image.unbind()[0]
-            #if preview_method == "taeh3":
-            if preview_method in ["taeh3", "taeh3_image"]:
-                patched, wrapped_previewer = check_eligibility_to_patch(latent_image, preview_method)                
+            B, C, T, H, W = latent_image.shape
+            
+            if preview_method == "taehv":
+                preview_method = "taehv_video" if T > 1 else "taehv_image"
+                if TAEHV_PREVIEW_CONFIG["tae_name"] == "none":
+                    raise ValueError(f"{warning('[Sampler Custom Advanced Efficient] Warning:')} Please add \"Custom TaeHV Preview Method\" to use taehv preview method")
             set_preview_method(preview_method)
 
             (latent, denoised_latent) = SamplerCustomAdvanced().execute(
@@ -159,9 +193,6 @@ class SamplerCustomAdvancedEfficient(io.ComfyNode):
             if images is None and vae_decode == "false":
                 images = list()
             
-            has_images = images is not None and len(images) > 0
-            ui_obj = cls.define_preview(has_images, preview_method, latent_to_use, images)
-
             # Decode audio if not yet decoded
             if "true" in audio_decode and latent_to_use["samples"].is_nested and audio is None:
                 audio = audio_vae_decode_latent(audio_vae, latent_to_use, audio_decode)
@@ -171,15 +202,12 @@ class SamplerCustomAdvancedEfficient(io.ComfyNode):
 
         finally: # catch errors, exceptions etc
             # Restore global changes
-            if patched:
-                patch_vhs(False, wrapped_previewer)
-            del args.max_taeh3_preview_res
             latent_preview.get_previewer = previous_previewer
             set_preview_method(previous_preview_method)
+            gc.collect()
             torch.cuda.empty_cache()
 
-        return io.NodeOutput(model, positive, negative, sampler, original_sigmas, latent, denoised_latent, images, audio, vae, audio_vae,
-                            ui=ui_obj)
+        return io.NodeOutput(model, positive, negative, sampler, original_sigmas, latent, denoised_latent, images, audio, vae, audio_vae)
 
 
 # Based on was-node-suite H3TiledSampler
@@ -214,16 +242,11 @@ class H3TiledSamplerCustomAdvancedEfficient(io.ComfyNode):
                 io.Int.Input("overlap", default=128, min=32, max=4096, step=32, tooltip="Pixels neighbouring tiles share, as `128`."),
                 io.Int.Input("window_frames", default=0, min=0, max=10000, step=1, tooltip="Frames a time window spans, as `141`, or `0` for the whole clip or a single image.",),
                 io.Int.Input("window_overlap", default=17, min=1, max=1000, step=1, tooltip="Frames neighbouring time windows share, as `17` for a video or `1` for a single image."),
-                io.Combo.Input("preview_method", ["auto", "latent2rgb", "taeh3", "taeh3_image", "none"], default="taeh3", 
-                    tooltip=("\"taeh3\" requires \"taeh3.safetensors\" in models/vae_approx, "
-                    "from kijai, and sets \"max_preview_resolution\" at 1024.\n"
-                    "The animated preview requires https://github.com/kosinkadink/ComfyUI-VideoHelperSuite, "
-                    "then: Settings -> 🎥🅥🅗🅢 -> \"Display animated previews when sampling\" ON. "
-                    "You can also change video preview's fps here. For a single image VHS is not required.\n"
-                    "\"taeh3\" previews have been tested both with single image and video generation. Decode tests (on a rtx 3060 12gb):\n"
-                    "- 8 seconds, 448x704: the sampler stopped each step for 1.3 seconds;\n"
-                    "- 8 seconds, 576x832: the sampler stopped each step for 2.1 seconds.\n"
-                    "\"taeh3_image\" instead requires \"taeh3_image.safetensors\", always from kijai, in models/vae_approx, and \"max_preview_resolution\" is capped at 2048 px.")),
+                io.Combo.Input("preview_method", options=["auto", "latent2rgb", "taesd", "taehv", "vae_decoded_only", "none"], default="latent2rgb", 
+                    tooltip=("taehv requires \"Custom TaeHV Preview Method\" node, and supports HunyuanVideo, HunyuanVideo1.5, Wan2.1, Wan2.2, LTXV, MiniMax-H3 and MiniMax-H3-Image, and other models using those taes; requires a tiny vae in models/vae_approx.\n"
+                    "You can choose one from: https://github.com/madebyollin/taehv/tree/main/safetensors or from kijai, both authors are supported.\n"
+                    "\"MiniMax-H3\" requires \"taeh3.safetensors\";\n"
+                    "MiniMax-H3-Image requires \"taeh3_image.safetensors\"")),
                 io.Combo.Input("vae_decode", options=["true", "true (tiled)", "false"], default="true", tooltip="Automatically decodes the denoised image/video latent.\n-true: forces image/video decoding;\n-true (tiled): forces image/video decoding using tiles\n-false: disables video decoding."),
                 io.Combo.Input("audio_decode", options=["true", "true (tiled)", "false"], default="false", tooltip="Automatically decodes the denoised audio latent.\n-true: forces audio decoding;\n-true (tiled): forces audio decoding using tiles\n-false: disables audio decoding"),
             ],
@@ -257,7 +280,7 @@ class H3TiledSamplerCustomAdvancedEfficient(io.ComfyNode):
             raise ValueError(f"{warning('Sampler Custom Advanced Efficient Warning:')} No video vae input detected")
         if audio_vae is None and audio_decode != "false":
             raise ValueError(f"{warning('Sampler Custom Advanced Efficient Warning:')} No audio vae input detected")
-        
+
         starts = scene_starts(latent_image)
         settings = tiling_settings(tile_width, tile_height, overlap, window_frames, window_overlap)
         tiled_patcher = h3_tiles.tiled_model(model, settings, starts)
@@ -275,18 +298,17 @@ class H3TiledSamplerCustomAdvancedEfficient(io.ComfyNode):
         guider.set_conds(conditioning)
         sampler = sampler_object(sampler) if custom_sampler is None else custom_sampler
 
-        patched = False
         try:
             # Initialize output variables
             images = audio = previous_preview_method = None
             previous_preview_method = args.preview_method
-            # H3: 1024, H3-Image: checked and set later
-            args.max_taeh3_preview_res = 1024
             previous_previewer = latent_preview.get_previewer
+            B, C, T, H, W = latent_image.shape
 
-            #if preview_method == "taeh3":
-            if preview_method in ["taeh3", "taeh3_image"]:
-                patched, wrapped_previewer = check_eligibility_to_patch(latent_image, preview_method)
+            if preview_method == "taehv":
+                preview_method = "taehv_video" if T > 1 else "taehv_image"
+                if TAEHV_PREVIEW_CONFIG["tae_name"] == "none":
+                    raise ValueError(f"{warning('[Sampler Custom Advanced Efficient] Warning:')} Please add \"Custom TaeHV Preview Method\" to use taehv preview method")
             set_preview_method(preview_method)
 
             x0_output = {}
@@ -324,9 +346,6 @@ class H3TiledSamplerCustomAdvancedEfficient(io.ComfyNode):
             # Define a dummy output image
             if images is None and vae_decode == "false":
                 images = list()
-
-            has_images = images is not None and len(images) > 0
-            ui_obj = SamplerCustomAdvancedEfficient.define_preview(has_images, preview_method, latent_to_use, images)
             
             # Decode audio if not yet decoded
             if "true" in audio_decode and latent_to_use["samples"].is_nested and audio is None:
@@ -337,23 +356,22 @@ class H3TiledSamplerCustomAdvancedEfficient(io.ComfyNode):
 
         finally: # catch errors, exceptions etc
             # Restore global changes
-            if patched:
-                patch_vhs(False, wrapped_previewer)
-            del args.max_taeh3_preview_res
             latent_preview.get_previewer = previous_previewer
             set_preview_method(previous_preview_method)
+            gc.collect()
             torch.cuda.empty_cache()
 
-        return io.NodeOutput(model, conditioning, sampler, original_sigmas, out, out_denoised, images, audio, video_vae, audio_vae,
-                            ui=ui_obj)
+        return io.NodeOutput(model, conditioning, sampler, original_sigmas, out, out_denoised, images, audio, video_vae, audio_vae)
 
 
 SAMPLERS_CLASS_MAPPINGS = {
+    "CustomTaeHVPreviewMethod": CustomTaeHVPreviewMethod,
     "SamplerCustomAdvancedEfficient": SamplerCustomAdvancedEfficient,
     "H3TiledSamplerCustomAdvancedEfficient": H3TiledSamplerCustomAdvancedEfficient,
 }
 
 SAMPLERS_NAME_MAPPINGS = {
+    "CustomTaeHVPreviewMethod": "Custom TaeHV Preview Method",
     "SamplerCustomAdvancedEfficient": "Sampler Custom Advanced (Efficient)",
     "H3TiledSamplerCustomAdvancedEfficient": "H3 Tiled Sampler Custom Advanced (Efficient)",
 }
