@@ -2,6 +2,11 @@
 A bundle of nodes with different purposes. More info below. Some of those nodes (`SamplerCustomAdvancedEfficient`, `MultiLoraLoader`, ...) exist as an alternative to comfyui's subgraphs, where sometimes the widget values are not passed correctly inside. Some nodes use parts of other auhors nodes, more info below/in the credits.
 
 ### Updates:
+- 4/12026:
+  - Merged `taeh3` in the native [`taehv`](https://github.com/Comfy-Org/ComfyUI/blob/46cae1dcdc9aa948ab48af9a894005fb48956f70/comfy/taesd/taehv.py#L125) preview method based on [madebyollin](https://github.com/madebyollin/taehv);
+  - Added support for madebyollin's [taes](https://github.com/madebyollin/taehv/tree/main/safetensors);
+  - Added `CustomTaeHVPreviewMethod` node to set preview variables, based on the model/tae used;
+  - Copied videohelpersuite animated preview interface method. Videohelpersuite is no longer required.
 - 17/11/2026: Added `taeh3_image` preview method.
 - 13/11/2026: Added standalone `Pad Image GT` node from ComfyUI-Diffusers-Image-Outpaint.
 - 10/11/2026: Converted `H3 Tiled Sampler Custom Advanced` into `H3 Tiled Sampler Custom Advanced (Efficient)`.
@@ -18,9 +23,9 @@ A bundle of nodes with different purposes. More info below. Some of those nodes 
 To install ComfyUI-GTNodes, follow these steps:
 - Go in the ComfyUI `custom_nodes` folder, then download the repository or clone it here: `git clone https://github.com/GiusTex/ComfyUI-GTNodes`.
 - Optional: install [ComfyUI-SigmaSync](https://github.com/capitan01R/ComfyUI-SigmaSync-LoRA#installation) if you want to use `Multi Lora Loader Advanced`.
-- Optional: download kijai's [taeh3 tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3.safetensors) in `models/vae_approx` to use `taeh3` video/image preview method (up to 1024px);
-- Optional: download kijai's [taeh3 image tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3_image.safetensors) in `models/vae_approx` to use `taeh3_image` single image preview method (up to 2048px);
-- Optional: install Kosinkadink/[ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) (+ kijai's taeh3 tiny vae) to animate H3 video previews;
+- Optional: download kijai's [taeh3 tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3.safetensors) in `models/vae_approx` to use `taehv` video/image preview method with MiniMax-H3;
+- Optional: download kijai's [taeh3 image tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3_image.safetensors) in `models/vae_approx` to use `taeh3_image` single image preview method with MiniMax-H3-Image;
+- Optional: download one of madebyollin's [taes](https://github.com/madebyollin/taehv/tree/main/safetensors) in `models/vae_approx` to use it/them with `taehv` preview method with most of the image/video models;
 - Restart ComfyUI.
 
 ### Nodes:
@@ -46,9 +51,19 @@ _How it works_:
 - Instead of specifying different strengths at different steps or setting manually their list manually, the node forces the [`explicit curve`](https://github.com/GiusTex/ComfyUI-GTNodes/blob/add-multiloraloader-and-multiloraloaderadvanced/nodes/models.py#L138) and builds the `strengths_list` with a list of zeros, then it applies the lora's strength at the specified steps.
 - If no sigmas are provided the node falls back to the `Multi Lora Loader` node, otherwise it applies each strenght at specified steps to the corresponding loras.
 
+**Custom TaeHV Preview Method**:
+
+<img width="252" height="189" alt="image" src="https://github.com/user-attachments/assets/3013a896-3e30-4334-905d-dcc6a68ff983" />
+
+You can set here:
+- `max_preview_res`: 1024;
+- `fps`: default at 8;
+- `tae_to_use`: auto/select_manually, default: auto. With "select_manually", `tae_name` widget shows up (to tell the truth, "auto" seems to work only with kijai, while when ComfyUI needs to detect madebyollin's taes it struggles). When auto detection fails (before the generation starts) an error message is printed in the console;
+- `source`: madebyollin/kijai, default: kijai.
+
 **Sampler Custom Advanced (Efficient)**:
 
-<img width="255" height="707" alt="image" src="https://github.com/user-attachments/assets/c9226e2f-9a7f-4aea-a01e-f7d1201d92a2" />
+<img width="294" height="472" alt="image" src="https://github.com/user-attachments/assets/372b3a56-4eec-4922-869e-1a1f90345f69" />
 
 An edit of efficiency-nodes's `ksampler adv. (eff.)` to let it accept custom samplers, schedulers (sigmas) and guiders through comfyui `Sampler Custom Advanced` and other native nodes.
 Supports:
@@ -56,34 +71,26 @@ Supports:
 - use of only positive, useful when sampling with cfg 1 and/or the negative isn't required;
 - use of optional custom samplers, schedulers and guiders. Connect and use them, or bypass/leave their input slots empty to use the corresponding default widgets. Default guiders: `CFG Guider` when `use_cfg` is `True`, `Basic Guider` when `False`.
 - Decoding of images/audio, when one or both are available (the node auto-checks what is available in the latent).
-- Embedded preview for MiniMax H3, using `taeh3` preview method. `Max_preview_resolution` is hardcoded at 1024px (instead of 512 like in default ComfyUI, anyway only greater inputs will be resized).
+- Embedded animated preview for most image/video models, using `taehv` preview method. You can set `max_preview_res` (only greater inputs will be resized), `fps`, `tae_to_use` (auto/manual), `source` in `CustomTaeHVPreviewMethod` node.
 
-  Requires kijai's [taeh3 tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3.safetensors) in `models/vae_approx`.
-
-  Requires an H3 latent dict (image/video + audio), and works both with a single image or a video. For the single image you can use `P-H3-Image Conditioning` node, that returns a latent dict of image + audio, then their H3 image vae or another custom image vae (link in "Suggested resources").
-
-  For an animated video preview, Kosinkadink/[ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) is also required, then from ComfyUI's Settings window -> 🎥🅥🅗🅢: toggle "Display animated previews when sampling" ON. You can also change video preview's fps here.
+  Requires at least one of kijai/madebyollin's taes in `models/vae_approx`, you can find them in the download info [here](https://github.com/GiusTex/ComfyUI-GTNodes#download).
 
   Decoding the preview stops the sampler for some seconds. Decode tests (on a rtx 3060 12gb):
 
   - video of 8 seconds, size of 448x704: the sampler stopped each step for 1.3 seconds;
   - video of 8 seconds, size of 576x832: the sampler stopped each step for 2.1 seconds.
 
-- Embedded preview for MiniMax H3-Image, using `taeh3_image` preview method. `Max_preview_resolution` is hardcoded at 2048px.
-
-  Requires kijai's [taeh3 image tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3_image.safetensors) in `models/vae_approx`.
-
+  TIP: kijai's taeh3_image tae is built supporting decoding of large previews, but preview decode time is actually saved only when the image's resolution is one of the following values: 2048, 4096, 8192. Above/under those, the 3 tae's exit-heads do not activate, so setting `max_preview_res` as one the above values is suggested.
+  
 **H3 Tiled Sampler Custom Advanced (Efficient)**:
 
-<img width="286" height="428" alt="image" src="https://github.com/user-attachments/assets/23982067-86a6-4677-9e2b-26705bdf85c5" />
+<img width="282" height="427" alt="image" src="https://github.com/user-attachments/assets/dbedca5e-7fb4-4e01-bcae-35ea8ee3d962" />
 
 An edit of was-node-suite-comfyui's `H3 Tiled Sampler`, to let it accept custom sigmas, useful if you have lightx loras that require custom sigmas, like MiniMax H3 HyperFlow model/lora.
 
 Requires an H3 latent dict (image/video + audio), and works both with a single image or a video, check `Sampler Custom Advanced (Efficient)` for more info.
 
-To use `taeh3` preview method, as said in the previous node, kijai's [taeh3 tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3.safetensors) is required in `models/vae_approx`; more info on this and turning on animated video preview above.
-
-To use `taeh3_image` preview method, as said in the previous node, kijai's [taeh3 image tiny vae](https://huggingface.co/Kijai/MiniMax-H3-TAE/blob/main/vae_approx/taeh3_image.safetensors) is required in `models/vae_approx`; more info on this above.
+To use `taehv` preview method, as said in the previous node, one of kijai's taes is required in `models/vae_approx`; more info above.
 
 This tiled sampler is useful if you upscaled an image/video, for example with the ComfyUI's native `MiniMax H3 Latent Upscale With Model` node (example upscale model in "Suggested resources"), the sampler then returns a dict, so you have to use `Separate AV Latent` node to get the video.
 
