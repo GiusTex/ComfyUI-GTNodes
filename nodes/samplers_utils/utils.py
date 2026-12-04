@@ -1,10 +1,5 @@
-import os
-import random
 import math
-import torch
-from PIL import Image
 
-import folder_paths
 import latent_preview
 from comfy.cli_args import args
 from comfy.samplers import CFGGuider
@@ -12,8 +7,7 @@ from nodes import VAEDecodeTiled, VAEDecode
 from comfy_extras.nodes_custom_sampler import Guider_Basic
 from comfy_extras.nodes_audio import VAEDecodeAudio, VAEDecodeAudioTiled
 
-from .h3_tae import _h3_get_net
-
+from ..samplers_utils.taehv import get_wrapped_TaeHV_previewer, get_TaeHV_Previewer
 
 # -------------------- SamplerAdvanced utils --------------
 WARNING_COLOR = "\033[93m" # Yellow
@@ -33,6 +27,10 @@ def set_preview_method(method):
         args.preview_method = latent_preview.LatentPreviewMethod.Latent2RGB
     elif method == 'taesd' or method == 'LatentPreviewMethod.TAESD':
         args.preview_method = latent_preview.LatentPreviewMethod.TAESD
+    elif method == "taehv_video":
+        latent_preview.get_previewer = get_wrapped_TaeHV_previewer
+    elif method == "taehv_image":
+        latent_preview.get_previewer = get_TaeHV_Previewer
     else:
         args.preview_method = latent_preview.LatentPreviewMethod.NoPreviews
 
@@ -81,30 +79,6 @@ def audio_vae_decode_latent(audio_vae, out, vae_decode):
         return VAEDecodeAudioTiled().execute(audio_vae, out, 320, 64)[0]
     else:
         return VAEDecodeAudio().execute(audio_vae, out)[0]
-
-# --------- SamplerAdvanced Create Image/Video Preview ----------
-# Accepts both video/single image
-def _h3_decode_all(samples, chunk=8):
-    # 5D [B,C,T,H,W] o 4D [B,C,H,W] -> uint8 [N,H,W,3] su CPU
-    net, dev, dtype = _h3_get_net()
-    lat = samples[0].movedim(1, 0) if samples.ndim == 5 else samples   # [N,C,H,W]
-    out = []
-    with torch.no_grad():
-        for i in range(0, lat.shape[0], chunk):
-            o = net(lat[i:i + chunk].to(dev, dtype))
-            o = (o.float().clamp(0, 1) * 255).to(torch.uint8)
-            out.append(o.permute(0, 2, 3, 1).cpu())
-    return torch.cat(out, dim=0)
-
-# Accepts both video/single image
-def _save_preview_webp(frames_u8, fps=8, quality=80):
-    pil = [Image.fromarray(f.numpy()) for f in frames_u8]
-    name = f"h3_preview_{random.getrandbits(32):08x}.webp"
-    path = os.path.join(folder_paths.get_temp_directory(), name)
-    pil[0].save(path, save_all=True, append_images=pil[1:],
-                duration=int(1000 / fps), loop=0, quality=quality)
-    return {"filename": name, "subfolder": "", "type": "temp"}
-
 
 # -------------------- H3 Tiled Sampler ---------------------------
 # Functions taken from was-node-suite h3_tiles.py
