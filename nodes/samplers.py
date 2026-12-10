@@ -73,7 +73,11 @@ class CustomTaeHVPreviewMethod(io.ComfyNode):
         latent_image = latent["samples"]
         if latent_image.is_nested:
             latent_image = latent_image.unbind()[0]
-        B, C, T, H, W = latent_image.shape
+        T = 1
+        if latent_image.ndim == 5: # video model with T frames
+            B, C, T, H, W = latent_image.shape
+        else:
+            B, C, H, W = latent_image.shape
         TAEHV_PREVIEW_CONFIG["length"] = T
         TAEHV_PREVIEW_CONFIG["tae_channels"] = C
         return io.NodeOutput(model)
@@ -171,9 +175,10 @@ class SamplerCustomAdvancedEfficient(io.ComfyNode):
             latent_image = latent["samples"]
             if latent_image.is_nested:
                 latent_image = latent_image.unbind()[0]
+            T = 1
             if latent_image.ndim == 5: # video model with T frames
                 B, C, T, H, W = latent_image.shape
-            
+
             if preview_method == "taehv":
                 preview_method = "taehv_video" if T > 1 else "taehv_image"
                 if TAEHV_PREVIEW_CONFIG["tae_name"] == "none":
@@ -304,7 +309,9 @@ class H3TiledSamplerCustomAdvancedEfficient(io.ComfyNode):
             images = audio = previous_preview_method = None
             previous_preview_method = args.preview_method
             previous_previewer = latent_preview.get_previewer
-            B, C, T, H, W = latent_image.shape
+            T = 1
+            if latent_image.ndim == 5: # video model with T frames
+                B, C, T, H, W = latent_image.shape
 
             if preview_method == "taehv":
                 preview_method = "taehv_video" if T > 1 else "taehv_image"
