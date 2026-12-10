@@ -2,6 +2,7 @@
 A bundle of nodes with different purposes. More info below. Some of those nodes (`SamplerCustomAdvancedEfficient`, `MultiLoraLoader`, ...) exist as an alternative to comfyui's subgraphs, where sometimes the widget values are not passed correctly inside. Some nodes use parts of other auhors nodes, more info below/in the credits.
 
 ### Updates:
+- 11/12/2026: Added support for flux2's [taef2](https://huggingface.co/madebyollin/taef2/blob/main/taef2.safetensors), using ComfyUI's merged [13496](https://github.com/Comfy-Org/ComfyUI/pull/13496).
 - 4/12026:
   - Merged `taeh3` in the native [`taehv`](https://github.com/Comfy-Org/ComfyUI/blob/46cae1dcdc9aa948ab48af9a894005fb48956f70/comfy/taesd/taehv.py#L125) preview method based on [madebyollin](https://github.com/madebyollin/taehv);
   - Added support for madebyollin's [taes](https://github.com/madebyollin/taehv/tree/main/safetensors);
