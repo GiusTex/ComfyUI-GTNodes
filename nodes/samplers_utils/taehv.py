@@ -6,6 +6,7 @@ import torch.nn.functional as F
 import comfy.utils
 import folder_paths
 from comfy.taesd.taehv import TAEHV
+from comfy.taesd.taesd import DecoderFlux2, TAESD
 import comfy.model_management as mm
 from latent_preview import preview_to_image, LatentPreviewer, TAESDPreviewerImpl
 
@@ -20,10 +21,10 @@ serv = PromptServer.instance
 
 class TaeHVPreviewer(TAESDPreviewerImpl):
     def decode_latent_to_preview(self, x0):
-        if TAEHV_PREVIEW_CONFIG["source"] == "kijai":
-            x_sample = self.taesd.decode(x0)[0] # C,H,W
-        else:
+        if TAEHV_PREVIEW_CONFIG["length"] > 1: # video with T
             x_sample = self.taesd.decode(x0)[0, :, 0] # C,H,W
+        else:
+            x_sample = self.taesd.decode(x0)[0] # C,H,W
 
         x_sample = x_sample.movedim(0, -1) # H,W,C
         return preview_to_image(x_sample)
@@ -111,6 +112,30 @@ class AnimatedTAEHVPreviewer(LatentPreviewer):
         return None
 
 
+class TAEF2(TAESD):
+    def __init__(self, decoder_path=None, latent_channels=128):
+        """Initialize pretrained TAEF2 on the given device from the given checkpoints."""
+        super().__init__()        
+        self.taesd_decoder = DecoderFlux2(latent_channels=latent_channels)
+
+        # the 64 channel latents are normalized per channel
+        shape = (latent_channels, 1, 1) if latent_channels == 64 else ()
+        self.vae_scale = torch.nn.Parameter(torch.ones(shape))
+        self.vae_shift = torch.nn.Parameter(torch.zeros(shape))
+
+        sd = comfy.utils.load_torch_file(decoder_path, safe_load=True)
+        # Keep only decoder, strip "decoder.layers." prefix, remap keys and scale indexes by +1
+        if any(k.startswith("decoder.layers.") for k in sd.keys()):
+            new_sd = {}
+            for k, v in sd.items():
+                if k.startswith("decoder.layers."):
+                    rest = k[len("decoder.layers."):]
+                    idx, subkey = rest.split(".", 1)
+                    new_sd[f"{int(idx) + 1}.{subkey}"] = v
+            sd = new_sd
+        self.taesd_decoder.load_state_dict(sd)
+
+
 def build_taehv_decoder(tae_name, device, tae_channels, source):
     taehv_decoder_path = None
     if tae_name is not None:
@@ -129,13 +154,16 @@ def build_taehv_decoder(tae_name, device, tae_channels, source):
     name_plus_extension = os.path.basename(taehv_decoder_path)
     tae_name = os.path.splitext(name_plus_extension)[0]
 
-    # latent_format.latent_channels passes a wrong value in case of nested latent
+    # We use tae_channels because latent_format.latent_channels passes a wrong value in case of nested latent
     if source == "madebyollin":
-        taehv = TAEHV(latent_channels=tae_channels).to(device)
-        missing, unexpected = taehv.load_state_dict(sd)
-        if missing or unexpected:
-            print(f"Missing {len(missing)} keys in {tae_name}: ", missing[:5])
-            print(f"Unexpected {len(unexpected)} keys in {tae_name}: ", unexpected[:5])
+        if "taef2" in tae_name and tae_channels == 128:
+            taehv = TAEF2(decoder_path=taehv_decoder_path, latent_channels=tae_channels).to(device)
+        else:
+            taehv = TAEHV(latent_channels=tae_channels).to(device)
+            missing, unexpected = taehv.load_state_dict(sd)
+            if missing or unexpected:
+                print(f"Missing {len(missing)} keys in {tae_name}: ", missing[:5])
+                print(f"Unexpected {len(unexpected)} keys in {tae_name}: ", unexpected[:5])
     else:
         taehv = _TaeH3Net(sd)
         dtype = mm.vae_dtype(device, [torch.float16, torch.bfloat16])
