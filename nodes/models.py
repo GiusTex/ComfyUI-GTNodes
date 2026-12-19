@@ -190,6 +190,9 @@ class MultiLoraLoaderAdvanced(io.ComfyNode):
                 start_at_step = num_loras[f"start_lora_{i}_at_step"]
                 end_at_step = num_loras[f"end_lora_{i}_at_step"]
 
+                if (start_at_step > 0 or end_at_step > -1) and sigmas is None:
+                    raise ValueError("Sigmas required to set custom start/end step(s)!")
+
                 if sigmas is not None:
                     model = SigmaSyncLoraLoaderModelOnlyCustom().load_lora(
                         model, sigmas, lora_name, strength, start_at_step, end_at_step
