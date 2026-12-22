@@ -4,7 +4,7 @@ A bundle of nodes with different purposes. More info below. Some of those nodes 
 ### Updates:
 - 22/12/2026:
   - Add `SigmaSync LoraLoaderModelOnly (GTNodes)` (same as `Multi Lora Loader Advanced` but for a single lora);
-  - Merge calls to same lora into a single call;
+  - Fix: save vram by merging calls to same lora into a single call;
   - Add console message with scheduled lora's strenghts;
   - Add `sigma_sync_lora.py` from Sigma-Sync-Lora since it's repo is no longer available;
   - Add commented out original sigma_sync_lora node in `models.py`'s nodes list (to use it uncomment it);
@@ -53,6 +53,13 @@ To install ComfyUI-GTNodes, follow these steps:
 - Leave `end_at_step`: `-1` to apply the lora's strength until the last step.
 - The sigmas required are the same ones you pass to `SamplerCustomAdvanced`.
 - As for `Multi Lora Loader`, widgets with `None` are skipped, and changing number of loras **resets the values**. I suggest to start with number of loras: 3 and leave `None` in the unused slots.
+- If one same lora is called more times and has strenghts on one (or more) overlapping step(s), they get summed; example:
+  | lora name | start_step | end_step | strength |
+  | ----- | ----- | ----- | ----- |
+  | lora1 | 0 | 1 | 1.0 |
+  | lora1 | 0 | -1 | 0.6 |
+  
+   Result: At step 1, lora1 has strenght 1.6
 
 _How it works_:
 
