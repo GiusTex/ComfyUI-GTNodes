@@ -1,12 +1,12 @@
 import os
-import sys
-import importlib
 
 import comfy.utils
 import folder_paths
 from comfy_api.latest import io
 
 from nodes import LoraLoader
+
+from .model_modules.sigma_sync_lora import _sigma_anchors, _extend_model, SigmaSyncLoraLoaderModelOnly
 
 
 class MultiLoraLoader(io.ComfyNode):
@@ -58,92 +58,72 @@ class MultiLoraLoader(io.ComfyNode):
         return io.NodeOutput(model)
 
 
-class SigmaSyncLoraLoaderModelOnlyCustom:
-    def __init__(self):
-        self.loaded_lora = None
-
+# Based on the lora loader from Sigma-Sync-Lora
+class SigmaSyncLoraLoaderModelOnlyGTNodes(io.ComfyNode):
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "model": ("MODEL",),
-                "sigmas": ("SIGMAS", {"tooltip": "Sigmas used for the generation, connect them to specify at which step start and/or end to apply the LoRAs.\nRequires https://github.com/capitan01R/ComfyUI-SigmaSync-LoRA"}),
-                "lora_name": (folder_paths.get_filename_list("loras"),),
-                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01}),
-                "start_at_step": ("INT", {"default": 0, "min": 0}),
-                "end_at_step": ("INT", {"default": -1, "min": -1, "tooltip": "Leave -1 to use same strength accross all steps, otherwise specify the step where this lora's strength becomes 0 (the lora will keep strength 0 until end of generation"}),
-            }
-        }
-
-    RETURN_TYPES = ("MODEL",)
-    RETURN_NAMES = ("model",)
-    FUNCTION = "load_lora"
-    CATEGORY = "ComfyUI-GTNodes/models"
-    DESCRIPTION = "Loads a model-only LoRA and schedules its runtime strength against the exact SIGMAS tensor supplied to the sampler.\nRequires https://github.com/capitan01R/ComfyUI-SigmaSync-LoRA"
-
-    @classmethod
-    def _get_sigmaSync_module(cls):
-        """Import Sigma-Sync module with version validation"""
-        for key, mod in sys.modules.items():
-            if key.endswith("ComfyUI-SigmaSync-LoRA") or key.endswith("comfyui-sigmasync-lora"):
-                if hasattr(mod, "sigma_sync_lora"):
-                    return mod
-
-        sigmaSync_path = os.path.join(folder_paths.folder_names_and_paths["custom_nodes"][0][0], "ComfyUI-GGUF")
-        for module_name in ["ComfyUI-SigmaSync-LoRA", "custom_nodes.ComfyUI-SigmaSync-LoRA", "comfyui-sigmasync-lora", "custom_nodes.comfyui-sigmasync-lora", sigmaSync_path, sigmaSync_path.lower()]:
-            try:
-                module = importlib.import_module(module_name)
-                return module
-            except ImportError:
-                continue
-
-        raise ImportError(
-            "Compatible ComfyUI-SigmaSync-LoRA not found. "
-            "Please install/update from: https://github.com/capitan01R/ComfyUI-SigmaSync-LoRA"
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SigmaSyncLoraLoaderModelOnlyGTNodes",
+            display_name="SigmaSync LoraLoaderModelOnly (GTNodes)",
+            category="ComfyUI-GTNodes/models",
+            description="Loads a model-only LoRA and schedules its runtime strength against the exact SIGMAS tensor supplied to the sampler",
+            inputs=[
+                io.Model.Input("model"),
+                io.Sigmas.Input("sigmas", tooltip="Sigmas used for the generation, connect them to specify at which step start and/or end to apply the LoRAs"),
+                io.Combo.Input("lora_name", options=folder_paths.get_filename_list("loras")),
+                io.Float.Input("strength", default=1.0, min=0.0, max=100.0, step=0.01),
+                io.Int.Input("start_at_step", default=0, min=0),
+                io.Int.Input("end_at_step", default=-1, min=-1, tooltip="Leave -1 to use same strength accross all steps, otherwise specify the step where this lora's strength becomes 0 (the lora will keep strength 0 until end of generation"),
+            ],
+            outputs=[io.Model.Output("model")],
         )
 
-    def _load_state(cls, lora_name):
-        lora_path = folder_paths.get_full_path_or_raise("loras", lora_name)
-        if cls.loaded_lora is None or cls.loaded_lora[0] != lora_path:
-            state = comfy.utils.load_torch_file(lora_path, safe_load=True)
-            cls.loaded_lora = (lora_path, state)
-        return cls.loaded_lora
-
-    def load_lora(cls, model, sigmas, lora_name, strength, start_at_step, end_at_step):
-        sigmaSync_nodes = cls._get_sigmaSync_module()
-        anchors = sigmaSync_nodes.sigma_sync_lora._sigma_anchors(sigmas)
-
+    def _build_strengths(n_steps, windows):
         # Initialize strength list with zeros
-        strengths_list = [0.0] * len(anchors)
+        strengths = [0.0] * n_steps
 
-        # Apply Lora to all steps
-        if end_at_step < 0:
-            end_at_step = len(anchors)
+        # windows: list of (start, end, strength); end < 0 = to the end. Overlapping windows add up
+        for start, end, s in windows:
+            end = n_steps if end < 0 else min(end, n_steps)
+            for i in range(max(start, 0), end):
+                strengths[i] += s
+        return strengths
+    
+    @classmethod
+    def _apply_scheduled_lora(cls, model, sigmas, lora_name, windows):
+        anchors = _sigma_anchors(sigmas)
+        strengths = cls._build_strengths(len(anchors), windows)
 
-        # Apply strength only in desired range
-        for i in range(start_at_step, min(end_at_step, len(anchors))):
-            strengths_list[i] = strength
+        if all(s == 0.0 for s in strengths):
+            return model
 
-        # When only zeros skip Lora
-        if all(s == 0.0 for s in strengths_list):
-            return (model.clone(),)
+        true_lora_name = os.path.splitext(os.path.basename(lora_name))[0]
+        print(f"GTNodes: Applying {true_lora_name} with strengths: ", strengths)
 
-        # Load LoRA
-        lora_path, state = cls._load_state(lora_name)
+        lora_path = folder_paths.get_full_path_or_raise("loras", lora_name)
+        state = comfy.utils.load_torch_file(lora_path, safe_load=True)
         spec = {
             "lora_path": lora_path,
             "state": state,
             "sigma_anchors": anchors,
-            "strength_anchors": strengths_list,
-            "curve": "explicit", # We are forcing this method
+            "strength_anchors": strengths,
+            "curve": "explicit",
         }
+        try:
+            return _extend_model(model, spec)
+        except (TypeError, ValueError, RuntimeError) as e:
+            raise RuntimeError(
+                f"GTNodes: SigmaSync does not support {true_lora_name}:\n{e}"
+            ) from None
 
-        updated_m = sigmaSync_nodes.sigma_sync_lora._extend_model(model, spec)
+    @classmethod
+    def execute(cls, model, sigmas, lora_name, strength, start_at_step, end_at_step):
+        window = [(start_at_step, end_at_step, strength)]
+        updated_m = cls._apply_scheduled_lora(model, sigmas, lora_name, window)
+        return io.NodeOutput(updated_m)
 
-        return (updated_m,)
 
-
-class MultiLoraLoaderAdvanced(io.ComfyNode):
+class MultiLoraLoaderAdvanced(SigmaSyncLoraLoaderModelOnlyGTNodes):
     @classmethod
     def define_schema(cls):
         options = []
@@ -165,54 +145,60 @@ class MultiLoraLoaderAdvanced(io.ComfyNode):
             node_id="MultiLoraLoaderAdvanced",
             display_name="Multi Lora Loader Advanced",
             category="ComfyUI-GTNodes/models",
-            description="Add multiple loras to the model with strengths, uses DynamicCombo which requires ComfyUI 0.8.1 and frontend 1.33.4 or later.\nRequires https://github.com/capitan01R/ComfyUI-SigmaSync-LoRA is using lora scheduling",
+            description="Add multiple loras to the model with strengths using lora scheduling, uses DynamicCombo which requires ComfyUI 0.8.1 and frontend 1.33.4 or later",
             inputs=[
                 io.Model.Input("model"),
-                io.Sigmas.Input("sigmas", optional=True, tooltip="Sigmas used for the generation, connect them to specify at which step start and/or end to apply the LoRAs.\nRequires https://github.com/capitan01R/ComfyUI-SigmaSync-LoRA"),
+                io.Sigmas.Input("sigmas", optional=True, tooltip="Sigmas used for the generation, connect them to specify at which step start and/or end to apply the LoRAs"),
                 io.DynamicCombo.Input("num_loras", options=options, display_name="Number of LoRAs", tooltip="Select how many loras to use"),
             ],
-            outputs=[
-                io.Model.Output(display_name="model", tooltip="Model with added loras"),
-            ],
+            outputs=[io.Model.Output("model")],
         )
 
     @classmethod
-    def execute(cls, model, num_loras, sigmas=None) -> io.NodeOutput:
-
+    def execute(cls, model, num_loras, sigmas=None):
         lora_keys = sorted([k for k in num_loras.keys() if k.startswith('lora_name_')])
 
+        # Retrieve all settings based on lora name
+        # Same lora with different weights at different steps ends up in the
+        # same place in "groups";
+        # Different loras end up in their own place in "groups"
+        groups = {} # lora_name -> [(start, end, strength)]
         for lora_key in lora_keys:
             i = lora_key.split('_')[2]
 
             lora_name = num_loras[f"lora_name_{i}"]
-            if lora_name != "None":
-                strength = num_loras[f"strength_model_{i}"]
-                start_at_step = num_loras[f"start_lora_{i}_at_step"]
-                end_at_step = num_loras[f"end_lora_{i}_at_step"]
+            if lora_name == "None":
+                continue  
+            strength = num_loras[f"strength_model_{i}"]
+            start = num_loras[f"start_lora_{i}_at_step"]
+            end = num_loras[f"end_lora_{i}_at_step"]
 
-                if (start_at_step > 0 or end_at_step > -1) and sigmas is None:
-                    raise ValueError("Sigmas required to set custom start/end step(s)!")
+            if (start > 0 or end > -1) and sigmas is None:
+                raise ValueError("Sigmas required to set custom start/end step(s)!")
+            groups.setdefault(lora_name, []).append((start, end, strength))
 
-                if sigmas is not None:
-                    model = SigmaSyncLoraLoaderModelOnlyCustom().load_lora(
-                        model, sigmas, lora_name, strength, start_at_step, end_at_step
-                    )[0]
-                else:
-                    model = LoraLoader().load_lora(
-                        model, None, lora_name, strength, 0
-                    )[0]
+
+        for lora_name, windows in groups.items():
+            if sigmas is not None:
+                model = cls._apply_scheduled_lora(model, sigmas, lora_name, windows)
+            else:
+                # no scheduling: sum weights, one loading
+                total = sum(w[2] for w in windows)
+                model = LoraLoader().load_lora(model, None, lora_name, total, 0)[0]
 
         return io.NodeOutput(model)
 
 
 MODELS_CLASS_MAPPINGS = {
     "MultiLoraLoader": MultiLoraLoader,
-    #"SigmaSyncLoraLoaderModelOnlyCustom": SigmaSyncLoraLoaderModelOnlyCustom,
+    #"SigmaSyncLoraLoaderModelOnly": SigmaSyncLoraLoaderModelOnly,
+    "SigmaSyncLoraLoaderModelOnlyGTNodes": SigmaSyncLoraLoaderModelOnlyGTNodes,
     "MultiLoraLoaderAdvanced": MultiLoraLoaderAdvanced,
 }
 
 MODELS_NAME_MAPPINGS = {
     "MultiLoraLoader": "Multi Lora Loader",
-    #"SigmaSyncLoraLoaderModelOnlyCustom": "SigmaSync LoraLoader ModelOnly Custom",
+    #"SigmaSyncLoraLoaderModelOnly": "SigmaSync LoraLoaderModelOnly",
+    "SigmaSyncLoraLoaderModelOnlyGTNodes": "SigmaSync LoraLoaderModelOnly (GTNodes)",
     "MultiLoraLoaderAdvanced": "Multi Lora Loader Advanced",
 }
