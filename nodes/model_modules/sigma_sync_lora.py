@@ -158,6 +158,11 @@ def _create_group(model, spec):
             manager.add_adapter(key, adapter, strength=0.0)
             matched += 1
     manager.create_injections(model.model)
+
+    # Save original weights
+    for hook in manager.hooks:
+        hook.adapter._orig_weights = hook.adapter.weights
+
     if matched != len(adapters) or manager.get_hook_count() != matched:
         raise RuntimeError(
             f"SigmaSync LoRA matched {manager.get_hook_count()} of {len(adapters)} adapters; "
@@ -174,6 +179,15 @@ def _create_group(model, spec):
         "strength_anchors": spec["strength_anchors"],
     }
 
+
+def _release_hook(hook):
+    hook.eject()
+    adapter = hook.adapter
+    orig = getattr(adapter, "_orig_weights", None)
+    if orig is not None:
+        adapter.weights = orig # CPU tensors; GPU copy not referenced anymore
+    if hasattr(adapter, "_cache"): # DiffBypassAdapter
+        adapter._cache.clear()
 
 def _extend_model(model, spec):
     old_wrapper = model.model_options.get("model_function_wrapper")
@@ -201,7 +215,7 @@ def _extend_model(model, spec):
 
     def eject_all(_model_patcher):
         for hook in reversed(hooks):
-            hook.eject()
+            _release_hook(hook)
 
     injection = comfy.patcher_extension.PatcherInjection(
         inject=inject_all,
